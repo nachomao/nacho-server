@@ -1,6 +1,8 @@
 import { Router } from "express"
 import { z } from "zod"
 import { panelAuth } from "../lib/auth"
+import { emailAdminRouter, isSecureMailRequest } from "./email"
+import { mailManager } from "../services/email/runtime"
 import { asyncHandler, fail, ok, parseBody } from "../lib/http"
 import * as clients from "../services/clients"
 import * as commands from "../services/commands"
@@ -8,11 +10,11 @@ import * as health from "../services/health"
 import * as logs from "../services/logs"
 import { getOverview } from "../services/overview"
 import * as plugins from "../services/plugins"
-import * as settings from "../services/settings"
 import * as tasks from "../services/tasks"
 import * as agentUpdates from "../services/agent-updates"
 import * as productUpdates from "../services/product-updates"
 import { invalidateReleaseIndexCache } from "../services/release-index"
+import { MAX_MANIFEST_BYTES } from "../services/release-manifest.cjs"
 import * as updateStaging from "../services/update-staging"
 import { addServerCommandFields, batchCommandSchema, commandSupportsClient, panelCommandSchema } from "../schemas/commands"
 import { createTerminalSessionSchema } from "../schemas/webssh"
@@ -57,12 +59,23 @@ panelRouter.post("/product-updates/agent-artifact", asyncHandler(async (_req, re
     try { return ok(res, await productUpdates.syncAgentRelease(true), 202) }
     catch (error) { return fail(res, error instanceof Error ? error.message : "Agent 制品准备失败", 503) }
   }))
-panelRouter.post("/product-updates/stages", asyncHandler(async (req, res) => {
-  const body = parseBody(z.object({
-    kind: z.enum(["server","agent"]), version: z.string().regex(/^\d+\.\d+\.\d+$/),
+const stageTarget = {
+  kind: z.enum(["server", "agent"]), version: z.string().max(48).regex(/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/),
+}
+const stageRequest = z.union([
+  z.object({ ...stageTarget, proof: z.object({
+    manifest: z.string().min(1).max(4 * Math.ceil(MAX_MANIFEST_BYTES / 3)),
+    signature: z.string().length(88),
+  }).strict() }).strict(),
+  z.object({ ...stageTarget,
     sequence: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
-  }).strict(), req.body)
-  return ok(res, await updateStaging.createStage(body.kind, body.version, body.sequence), 201)
+  }).strict(),
+])
+panelRouter.post("/product-updates/stages", asyncHandler(async (req, res) => {
+  const body = parseBody(stageRequest, req.body)
+  const result = "proof" in body ? await updateStaging.createGitHubStage(body.kind, body.version, body.proof)
+    : await updateStaging.createStage(body.kind, body.version, body.sequence)
+  return ok(res, result, 201)
 }))
 panelRouter.get("/product-updates/stages/:id", asyncHandler((req, res) =>
   ok(res, updateStaging.getStage(req.params.id))))
@@ -790,16 +803,17 @@ panelRouter.get(
 )
 
 /* ==================== 设置 ==================== */
+panelRouter.use("/email", emailAdminRouter)
 panelRouter.get(
   "/settings",
-  asyncHandler((_req, res) => ok(res, settings.getEffectiveSettings())),
+  asyncHandler((_req, res) => ok(res, mailManager.settings())),
 )
 
 panelRouter.put(
   "/settings",
   asyncHandler((req, res) => {
     const body = parseBody(z.record(z.unknown()), req.body)
-    const updated = settings.mergeSettings(body)
+    const updated = mailManager.updateSettings(body, isSecureMailRequest(req))
     if ("updates" in body) invalidateReleaseIndexCache()
     // 只记录分组名；updates 额外记录非密钥的 origin，绝不记录 SMTP 密码等其他设置值。
     const sections = Object.keys(body).sort().join(",") || "none"

@@ -110,13 +110,13 @@ dotnet test client/tests/Nacho.Agent.Tests/Nacho.Agent.Tests.csproj
 dotnet build client/src/Nacho.Agent/Nacho.Agent.csproj -c Release
 ```
 
-涉及发布时追加：
+上面的 `dotnet build` 用于编译验证。仅在用户明确要求制作 Agent EXE 或发布 Agent 时才执行制品脚本：
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File client/deploy/publish.ps1
 ```
 
-发布后必须验证 `artifacts/windows/latest.json` 的文件名、字节数和 SHA-256 与实际文件一致。
+生成 Agent 制品后必须验证 `artifacts/windows/latest.json` 的文件名、字节数和 SHA-256 与实际文件一致。
 
 ### 7.3 部署脚本夹具
 

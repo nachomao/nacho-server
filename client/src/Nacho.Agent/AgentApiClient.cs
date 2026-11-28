@@ -87,7 +87,8 @@ public sealed class AgentApiClient : IManagedArtifactDownloader, IDisposable
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromMinutes(10));
-        using var response = await _http.GetAsync($"agent/downloads/windows/{Uri.EscapeDataString(fileName)}", HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+        using var request = Authorized(HttpMethod.Get, $"agent/downloads/windows/{Uri.EscapeDataString(fileName)}");
+        using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
         await EnsureSuccessAsync(response, timeout.Token);
         if (response.Content.Headers.ContentLength is long contentLength && contentLength != expectedSize)
             throw new InvalidDataException("Artifact Content-Length does not match the command payload.");

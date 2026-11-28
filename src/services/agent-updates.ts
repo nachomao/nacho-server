@@ -1,71 +1,25 @@
-import crypto from "node:crypto"
-import fs from "node:fs"
-import path from "node:path"
 import { config } from "../config"
 import { db } from "../db"
 import type { Client, Command } from "../types"
 import * as clients from "./clients"
 import * as commands from "./commands"
+import { readAgentRelease, type AgentRelease } from "./agent-release-store"
 
-export type AgentRelease = {
-  version: string
-  fileName: string
-  sha256: string
-  rid: "win-x64"
-  sizeBytes: number
-  publishedAt: string
-}
+export { readAgentRelease, ReleaseManifestError, type AgentRelease } from "./agent-release-store"
 
-export type UpdateSkipReason = "not-windows" | "already-current" | "newer-than-release" | "invalid-version" | "active-update"
+export type UpdateSkipReason = "not-windows" | "already-current" | "newer-than-release" | "invalid-version" | "active-update" | "protected-download-unsupported"
 
 const VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
-const FILE_NAME = /^[a-zA-Z0-9._-]+\.exe$/
-const SHA256 = /^[a-f0-9]{64}$/
-
-export class ReleaseManifestError extends Error {}
 
 export function compareVersions(left: string, right: string): number | null {
   const a = VERSION.exec(left)
   const b = VERSION.exec(right)
-  if (!a || !b) return null
+  if (!a || !b || [...a.slice(1), ...b.slice(1)].some((value) => !Number.isSafeInteger(Number(value)))) return null
   for (let i = 1; i <= 3; i++) {
     const difference = Number(a[i]) - Number(b[i])
     if (difference !== 0) return Math.sign(difference)
   }
   return 0
-}
-
-export function readAgentRelease(): AgentRelease {
-  const directory = path.join(config.artifactsPath, "windows")
-  const manifestPath = path.join(directory, "latest.json")
-  let raw: unknown
-  try {
-    raw = JSON.parse(fs.readFileSync(manifestPath, "utf8"))
-  } catch (error) {
-    throw new ReleaseManifestError(`latest.json is missing or invalid: ${String(error)}`)
-  }
-  if (!raw || typeof raw !== "object") throw new ReleaseManifestError("latest.json must contain an object")
-  const value = raw as Record<string, unknown>
-  if (typeof value.version !== "string" || !VERSION.test(value.version)) throw new ReleaseManifestError("release version must be strict x.y.z")
-  if (typeof value.fileName !== "string" || !FILE_NAME.test(value.fileName) || path.basename(value.fileName) !== value.fileName)
-    throw new ReleaseManifestError("release fileName is invalid")
-  if (value.rid !== "win-x64") throw new ReleaseManifestError("release rid must be win-x64")
-  if (typeof value.sha256 !== "string" || !SHA256.test(value.sha256)) throw new ReleaseManifestError("release sha256 is invalid")
-  if (!Number.isSafeInteger(value.sizeBytes) || Number(value.sizeBytes) <= 0) throw new ReleaseManifestError("release sizeBytes is invalid")
-  if (typeof value.publishedAt !== "string" || !value.publishedAt.endsWith("Z") || Number.isNaN(Date.parse(value.publishedAt)))
-    throw new ReleaseManifestError("release publishedAt must be a UTC timestamp")
-
-  const artifactPath = path.join(directory, value.fileName)
-  let data: Buffer
-  try {
-    data = fs.readFileSync(artifactPath)
-  } catch (error) {
-    throw new ReleaseManifestError(`release artifact is missing: ${String(error)}`)
-  }
-  if (data.byteLength !== value.sizeBytes) throw new ReleaseManifestError("release artifact size does not match latest.json")
-  if (crypto.createHash("sha256").update(data).digest("hex") !== value.sha256)
-    throw new ReleaseManifestError("release artifact sha256 does not match latest.json")
-  return value as AgentRelease
 }
 
 function parseResult(command: Command): Record<string, unknown> | null {
@@ -99,7 +53,17 @@ export function skipReason(client: Client, release: AgentRelease, active = activ
   if (comparison === null) return "invalid-version"
   if (comparison === 0) return "already-current"
   if (comparison > 0) return "newer-than-release"
+  if (release.restricted) {
+    const minimum = compareVersions(client.version, config.protectedAgentMinVersion)
+    if (minimum === null || minimum < 0) return "protected-download-unsupported"
+  }
   return null
+}
+
+export function canDownloadProtectedRelease(clientId: string, release: AgentRelease) {
+  const command = activeUpdate(clientId)
+  return command?.payload.fileName === release.fileName && command.payload.targetVersion === release.version &&
+    command.payload.sha256 === release.sha256 && command.payload.sizeBytes === release.sizeBytes
 }
 
 export function listAgentUpdates() {

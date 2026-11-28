@@ -4,7 +4,9 @@ import type { Request } from "express"
 import { Router } from "express"
 import { config } from "../config"
 import { fail } from "../lib/http"
-import { isOpenEnrollmentEnabled } from "../lib/auth"
+import { agentAuth, isOpenEnrollmentEnabled } from "../lib/auth"
+import { protectedAgentArtifact } from "../services/agent-release-store"
+import { canDownloadProtectedRelease } from "../services/agent-updates"
 import * as installProfiles from "../services/install-profiles"
 import { renderInstallScript, stripScriptBom } from "../services/install-script"
 
@@ -60,8 +62,15 @@ artifactRouter.get("/agent/downloads/windows/latest.json", (_req, res) => {
 
 artifactRouter.get("/agent/downloads/windows/:file", (req, res) => {
   const name = req.params.file
-  if (!/^[a-zA-Z0-9._-]+$/.test(name) || name === "latest.json") return fail(res, "制品名称无效", 400)
+  if (!/^[a-zA-Z0-9._-]+\.exe$/.test(name)) return fail(res, "制品名称无效", 400)
   const file = path.join(config.artifactsPath, "windows", name)
-  if (!fs.existsSync(file) || !fs.statSync(file).isFile()) return fail(res, "制品不存在", 404)
-  res.download(file, name)
+  if (fs.existsSync(file) && fs.statSync(file).isFile()) return res.download(file, name)
+  const protectedArtifact = protectedAgentArtifact(name)
+  if (!protectedArtifact) return fail(res, "制品不存在", 404)
+  agentAuth(req, res, () => {
+    const clientId = (req as Request & { clientId?: string }).clientId
+    if (!clientId || !canDownloadProtectedRelease(clientId, protectedArtifact.release)) return fail(res, "未获授权下载此制品", 403)
+    res.setHeader("Cache-Control", "private, no-store")
+    return res.download(protectedArtifact.file, name)
+  })
 })

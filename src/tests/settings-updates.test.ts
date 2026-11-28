@@ -10,6 +10,8 @@ const workspace = createTestWorkspace("nacho-settings-updates-test")
 const databasePath = workspace.databasePath
 process.env.DATABASE_PATH = databasePath
 process.env.NACHO_UPDATE_ORIGIN = "https://env.example.test/"
+process.env.NACHO_MAIL_KEY = Buffer.alloc(32, 21).toString("base64")
+process.env.NACHO_MAIL_ORIGIN = "http://localhost:8443"
 
 let db: typeof import("../db").db
 let initSchema: typeof import("../db").initSchema

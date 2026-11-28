@@ -9,6 +9,8 @@ import { logger } from "./lib/logger"
 import { agentRouter } from "./routes/agent"
 import { artifactRouter } from "./routes/artifacts"
 import { panelRouter } from "./routes/panel"
+import { emailCallbackRouter } from "./routes/email"
+import { startMailNotifications, stopMailNotifications } from "./services/email/runtime"
 import { recordLog, sweepLogRetention } from "./services/logs"
 import { getGeneralSettings } from "./services/settings"
 import { startTaskScheduler, stopTaskScheduler } from "./services/task-scheduler"
@@ -61,6 +63,7 @@ app.use(artifactRouter)
 
 // 面板 API（需面板 API Key） 与 客户端 API（需客户端令牌）
 app.use("/api/panel", panelRouter)
+app.use("/api/email", emailCallbackRouter)
 app.use("/agent", agentRouter)
 
 // 404
@@ -103,6 +106,7 @@ server.listen(config.port, config.host, () => {
   logger.info(`Nacho 服务端已启动：http://${config.host}:${config.port}（${config.nodeEnv}）`)
   recordLog("info", "server", "服务端启动完成", `port=${config.port}`)
   startTaskScheduler()
+  startMailNotifications()
 })
 
 // 只准备受签名索引约束的制品；向设备下发仍由管理员手动确认。
@@ -118,12 +122,15 @@ function shutdown(signal: string) {
   if (shuttingDown) return
   shuttingDown = true
   stopTaskScheduler()
+  const mailStopped = stopMailNotifications()
   logger.info(`收到 ${signal}，正在关闭服务端...`)
   terminalSessions.shutdownTerminalSessions()
   fileSessions.shutdownFileSessions()
   server.close(() => {
-    db.close()
-    process.exit(0)
+    void mailStopped.finally(() => {
+      db.close()
+      process.exit(0)
+    })
   })
   setTimeout(() => process.exit(1), 5000).unref()
 }

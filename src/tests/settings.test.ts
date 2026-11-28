@@ -12,6 +12,9 @@ process.env.DATABASE_PATH = databasePath
 process.env.LOG_RETENTION_MAX = "1234"
 process.env.OFFLINE_THRESHOLD = "45"
 delete process.env.ALLOW_OPEN_ENROLLMENT
+process.env.NACHO_MAIL_KEY = Buffer.alloc(32, 19).toString("base64")
+process.env.NACHO_MAIL_ORIGIN = "http://localhost:8443"
+process.env.PANEL_API_KEY = "settings-test-panel-key"
 
 let db: typeof import("../db").db
 let initSchema: typeof import("../db").initSchema
@@ -26,11 +29,13 @@ before(async () => {
   settings = await import("../services/settings")
   ;({ config } = await import("../config"))
   const { panelRouter } = await import("../routes/panel")
+  const { emailCallbackRouter } = await import("../routes/email")
   const { HttpError, fail } = await import("../lib/http")
   initSchema()
   const app = express()
   app.use(express.json())
   app.use("/api/panel", panelRouter)
+  app.use("/api/email", emailCallbackRouter)
   app.use((error: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
     if (error instanceof HttpError) return fail(res, error.message, error.status, error.extra)
     return fail(res, "测试服务器内部错误", 500)
@@ -137,7 +142,8 @@ test("PUT 按分组浅合并，未提交字段与未知字段不被清空，重�
   const mergedConditions = mergedData.data.conditions as Record<string, unknown>
   assert.equal(mergedGeneral.concurrency, 8)
   assert.equal(mergedGeneral.timezone, "Asia/Shanghai")
-  assert.equal(mergedEmail.password, "smtp-secret")
+  assert.equal(mergedEmail.password, "")
+  assert.ok(!JSON.stringify(db.prepare("SELECT value FROM settings").all()).includes("smtp-secret"))
   assert.equal(mergedEmail.host, "smtp.local")
   assert.equal(mergedConditions.cpuThreshold, 70)
   assert.equal((mergedData.data.security as Record<string, unknown>).openEnrollment, true)
@@ -147,7 +153,7 @@ test("PUT 按分组浅合并，未提交字段与未知字段不被清空，重�
   settings.invalidateSettingsCache()
   const reloaded = await getSettings()
   assert.equal((reloaded.general as Record<string, unknown>).concurrency, 8)
-  assert.equal((reloaded.email as Record<string, unknown>).password, "smtp-secret")
+  assert.equal((reloaded.email as Record<string, unknown>).password, "")
 })
 
 test("设置审计日志只记录分组名，不写入 SMTP 密码等设置值", async () => {
@@ -186,4 +192,40 @@ test("未知分组字段在后续局部更新中保持原样", async () => {
   const data = await getSettings()
   assert.equal((data.general as Record<string, unknown>).concurrency, 6)
   assert.equal((data.general as Record<string, unknown>).futureFlag, true)
+})
+
+test("邮件状态受 Panel API Key 保护，旧 TCP 探测与任意试发收件人不可用", async () => {
+  const mailBase = baseUrl.replace(/\/settings$/, "/email")
+  assert.equal((await fetch(mailBase + "/status")).status, 401)
+  const response = await fetch(mailBase + "/status", { headers: headers() })
+  assert.equal(response.status, 200)
+  const { data } = await response.json() as { data: { configurable: boolean; hasPassword: boolean } }
+  assert.equal(data.configurable, true)
+  assert.equal(data.hasPassword, false)
+  assert.equal((await fetch(mailBase + "/test", {
+    method: "POST", headers: headers(), body: JSON.stringify({ to: "other@example.test" }),
+  })).status, 400)
+})
+
+test("明文转发对邮件设置和试发无效，非邮件设置仍能保存", async () => {
+  const mailBase = baseUrl.replace(/\/settings$/, "/email")
+  const forwarded = { ...headers(), "X-Forwarded-Proto": "http" }
+  assert.equal((await fetch(mailBase + "/test", { method: "POST", headers: forwarded })).status, 403)
+  assert.equal((await fetch(baseUrl, {
+    method: "PUT", headers: forwarded, body: JSON.stringify({ email: { to: "other@example.test" } }),
+  })).status, 403)
+  assert.equal((await fetch(baseUrl, {
+    method: "PUT", headers: forwarded, body: JSON.stringify({ general: { concurrency: 9 }, email: { password: "" } }),
+  })).status, 200)
+})
+
+test("邮箱回调不要求面板密钥，但拒绝无效状态且不回显查询参数", async () => {
+  const endpoint = new URL("/api/email/oauth/gmail/callback", baseUrl)
+  endpoint.searchParams.set("state", "fixture-oauth-state")
+  endpoint.searchParams.set("code", "fixture-oauth-code")
+  const response = await fetch(endpoint)
+  assert.equal(response.status, 400)
+  assert.equal(response.headers.get("cache-control"), "no-store")
+  assert.equal(response.headers.get("referrer-policy"), "no-referrer")
+  assert.ok(!(await response.text()).includes("fixture-oauth-code"))
 })

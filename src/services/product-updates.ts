@@ -5,6 +5,8 @@ import { config } from "../config"
 import { agentArtifactVersion, syncAgentRelease } from "./agent-release-sync"
 import * as clients from "./clients"
 import { compareReleaseVersions, getReleaseIndex, type UpdateChannel } from "./release-index"
+import { compareVersions as compareGitHubVersions } from "./release-manifest.cjs"
+import { verifyServerReleaseProof } from "./release-proof.cjs"
 import { resolveUpdateOrigin } from "./settings"
 
 const packageInfo = JSON.parse(fs.readFileSync(path.join(config.rootDir, "package.json"), "utf8")) as { version: string }
@@ -18,6 +20,17 @@ const compatibility = JSON.parse(fs.readFileSync(path.join(config.rootDir, "depl
 const requestPath = path.join(path.dirname(config.databasePath), "update-requests", "request.json")
 const lockPath = path.join(path.dirname(config.databasePath), "update-requests", ".pending")
 const statusPath = path.join(path.dirname(config.databasePath), "update-status", "status.json")
+const executorPath = "/etc/systemd/system/control-server-updater.path"
+
+export function runningServerVersion() { return packageInfo.version }
+
+function executorProtocol() {
+  try {
+    const source = fs.readFileSync("/usr/local/lib/nacho-updater/execute-update.mjs", "utf8")
+    if (source.includes("NACHO_RELEASE_PROTOCOL = 5")) return 5
+    return source.includes("schemaVersion === 4") ? 4 : 3
+  } catch { return null }
+}
 
 export function runtimeInfo() {
   let status: unknown = null
@@ -35,20 +48,18 @@ export function runtimeInfo() {
     capabilities: {
       agentUpdates: true,
       productUpdates: true,
+      productUpdatesV5: true,
       updateSourceManagement: true,
       featureMinimums: compatibility.features,
     },
     agentArtifactVersion: agentArtifactVersion(),
-    updateExecutor: process.platform === "linux" && fs.existsSync("/etc/systemd/system/control-server-updater.path"),
+    updateExecutor: process.platform === "linux" && fs.existsSync(executorPath),
     updateStatus: status,
     updateMode: "recommended",
     updateSourceConfigured: updateSource.origin !== null,
     updateSource: updateSource.origin,
     updateSourceOrigin: updateSource.source,
-    updateExecutorProtocol: (() => {
-      try { return fs.readFileSync("/usr/local/lib/nacho-updater/execute-update.mjs", "utf8").includes("schemaVersion === 4") ? 4 : 3 }
-      catch { return null }
-    })(),
+    updateExecutorProtocol: executorProtocol(),
   }
 }
 
@@ -71,8 +82,7 @@ export async function changeUpdateChannel(_channel: UpdateChannel) {
 }
 
 export async function requestServerUpdate(version: string, panelVersion: string, stageId?: string, sequence?: number) {
-  if (process.platform !== "linux") throw new Error("Windows 本机服务请使用面板本机管理器升级")
-  if (!fs.existsSync("/etc/systemd/system/control-server-updater.path")) throw new Error("尚未安装独立升级执行器")
+  assertExecutor()
   const latest = await getReleaseIndex(true)
   const { index, stale } = sequence === undefined ? latest : await getReleaseIndex(true, sequence)
   if (stale || latest.stale) throw new Error("离线缓存不可用于升级")
@@ -81,19 +91,41 @@ export async function requestServerUpdate(version: string, panelVersion: string,
     throw new Error("服务端推荐版本已变化，请重新检查并确认")
   }
   if ((index.schemaVersion === 3 || index.schemaVersion === 4) && !stageId) throw new Error("须先通过面板传输完整服务端源码")
-  if (index.schemaVersion === 4 && runtimeInfo().updateExecutorProtocol !== 4) throw new Error("独立升级执行器需要迁移至推荐索引协议")
+  if (index.schemaVersion === 4 && (executorProtocol() ?? 0) < 4) throw new Error("独立升级执行器需要迁移至推荐索引协议")
   if (target.version !== version || compareReleaseVersions(version, packageInfo.version) <= 0) throw new Error("目标版本不是可信的新版本")
   if (target.minPanelVersion && compareReleaseVersions(panelVersion, target.minPanelVersion) < 0) throw new Error("请先升级面板再升级服务端")
-  if (target.minAgentVersion) {
-    const incompatible = clients.listClients().filter((client) => client.status !== "unregistered" && client.os === "Windows")
-      .filter((client) => {
-        try { return compareReleaseVersions(client.version, target.minAgentVersion!) < 0 }
-        catch { return true }
-      })
-    if (incompatible.length) throw new Error(`存在 ${incompatible.length} 台 Agent 不兼容目标服务端，请先手动更新`)
-  }
-  const request = { version, sequence: index.sequence, feed: "recommended",
-    stageId, requestedAt: new Date().toISOString() }
+  if (target.minAgentVersion) assertAgentCompatibility(target.minAgentVersion)
+  return queueServerUpdate({ version, sequence: index.sequence, feed: "recommended", stageId, requestedAt: new Date().toISOString() })
+}
+
+function assertAgentCompatibility(minAgentVersion: string, compare = compareReleaseVersions) {
+  const incompatible = clients.listClients().filter((client) => client.status !== "unregistered" && client.os === "Windows")
+    .filter((client) => {
+      try { return compare(client.version, minAgentVersion) < 0 }
+      catch { return true }
+    })
+  if (incompatible.length) throw new Error(`存在 ${incompatible.length} 台 Agent 不兼容目标服务端，请先手动更新`)
+}
+
+function assertExecutor() {
+  if (process.platform !== "linux") throw new Error("Windows 本机服务请使用面板本机管理器升级")
+  if (!fs.existsSync(executorPath)) throw new Error("尚未安装独立升级执行器")
+}
+
+export function requestGitHubServerUpdate(stageId: string, panelVersion: string, proof: Parameters<typeof verifyServerReleaseProof>[0],
+  verified: ReturnType<typeof verifyServerReleaseProof>) {
+  assertExecutor()
+  if (executorProtocol() !== 5) throw new Error("独立升级执行器需要先迁移至 GitHub v5 协议")
+  const { manifest, digest } = verified
+  if (compareGitHubVersions(manifest.version, packageInfo.version) <= 0) throw new Error("目标版本不是可信的新版本")
+  if (compareGitHubVersions(packageInfo.version, manifest.compatibility.minServerVersion) < 0) throw new Error("当前服务端低于升级所需版本")
+  if (compareGitHubVersions(panelVersion, manifest.compatibility.minPanelVersion) < 0) throw new Error("请先升级面板再升级服务端")
+  assertAgentCompatibility(manifest.compatibility.minAgentVersion, compareGitHubVersions)
+  return queueServerUpdate({ schemaVersion: 5, version: manifest.version, stageId, panelVersion, proof,
+    manifestDigest: digest, requestedAt: new Date().toISOString() })
+}
+
+function queueServerUpdate<T extends object>(request: T): T {
   fs.mkdirSync(path.dirname(requestPath), { recursive: true })
   try { fs.mkdirSync(lockPath) } catch { throw new Error("服务端升级已经在执行") }
   const temporary = `${requestPath}.${randomUUID()}.tmp`

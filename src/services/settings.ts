@@ -28,6 +28,7 @@ export type GeneralSettings = {
 }
 
 export type EmailSettings = {
+  mode: "smtp" | "gmail" | "outlook"
   enabled: boolean
   host: string
   port: number
@@ -112,14 +113,15 @@ export function defaultSettings(): AppSettings {
       autoCleanTasks: true,
     },
     email: {
-      enabled: true,
-      host: "smtp.example.com",
+      mode: "smtp",
+      enabled: false,
+      host: "",
       port: 587,
       encryption: "tls",
-      username: "notify@example.com",
+      username: "",
       password: "",
-      from: "notify@example.com",
-      to: "admin@example.com",
+      from: "",
+      to: "",
     },
     conditions: {
       clientOffline: true,
@@ -172,6 +174,7 @@ const generalFieldSchemas = {
 } satisfies FieldSchemaMap
 
 const emailFieldSchemas = {
+  mode: z.enum(["smtp", "gmail", "outlook"]),
   enabled: z.boolean(),
   host: z.string().max(255),
   port: integer(1, 65_535),
@@ -284,7 +287,7 @@ export function getEffectiveSettings(): AppSettings {
   cached = {
     ...stored,
     general: sanitizeSection("general", defaults.general, stored.general),
-    email: sanitizeSection("email", defaults.email, stored.email),
+    email: { ...sanitizeSection("email", defaults.email, stored.email), password: "" },
     conditions: sanitizeSection("conditions", defaults.conditions, stored.conditions),
     security: sanitizeSection("security", defaults.security, stored.security),
     // 空 origin 表示未配置，生效值回退到环境变量；来源由 resolveUpdateOrigin 区分。

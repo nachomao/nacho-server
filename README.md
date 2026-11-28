@@ -200,6 +200,18 @@ napl uninstall purge                # 确认后彻底删除
 
 ---
 
+## 邮件通知：手填 SMTP 或授权 Gmail / Outlook
+
+控制服务端负责发信，面板关闭后仍处理告警。升级保留已有表单设置，但不自动开启邮件，也不补发历史告警。发送前请配置专用测试收件人。
+
+1. 在控制服务端私有 .env 中设置 NACHO_MAIL_KEY（独立随机 32 字节，Base64），重启服务。迁移后的密码及授权令牌加密保存在 SQLite。备份时将密钥与数据库分别保护；密钥丢失需重新输入密码、重新授权。迁移不保证擦除旧数据库页、WAL 或旧备份中的明文副本；请限制其访问权限，并轮换旧密码或授权码。
+2. 同机默认回调源为 http://localhost:PORT（使用实际端口）。远程使用经过证书校验的 HTTPS 反代，设置 NACHO_MAIL_ORIGIN 为固定根域名/端口（不带子路径），在 NACHO_MAIL_TRUSTED_PROXY_IPS 列出实际直连反代 IP。代理保留原始 Host，覆盖而不是透传 X-Forwarded-Proto；不要在反代日志记录邮件 OAuth 回调的查询参数。该配置不改变现有 TRUST_PROXY 或其他路由。
+3. 手填 SMTP：填主机、端口、TLS（通常 465）或 STARTTLS（通常 587）、用户名、密码/授权码、发件人和收件人。仅允许证书验证通过的加密连接。可信企业内网 SMTP 主机由部署管理员在 NACHO_MAIL_SMTP_PRIVATE_HOSTS 中按逗号列出。
+4. Gmail 或 Outlook（含 Microsoft 365）：管理员分别注册 Web OAuth 应用。Gmail 启用 Gmail API，将「授权重定向 URI」指定为邮件源加 /api/email/oauth/gmail/callback。Outlook 注册支持组织与个人 Microsoft 账号的 Entra Web 应用，配置委托 Mail.Send，将回调指定为邮件源加 /api/email/oauth/outlook/callback。将应用 ID/密钥填到 .env.example 对应的 Gmail/Outlook 字段，真实值仅进入私有 .env；不需把 OAuth 参数填入面板。Google 外部正式使用按其 OAuth 应用审核要求执行；Microsoft 组织策略可能要求管理员批准。
+5. 在「设置 → 通知」选择渠道；授权渠道在浏览器完成授权后回面板。保存收件人后可单独试发。确认收件箱收到后，手动开启并保存邮件通知。返回「发送渠道已受理」不等于邮件已到达。解除绑定删除本地授权；如需撤销供应商端授权，请到对应账号的授权管理页操作。
+
+告警沿用离线、失败与资源阈值和免打扰设置。切换发送渠道或收件人后需要重新开启；旧待发任务不转给新收件人。邮件使用纯文本简要告警，不附带原始命令结果或采集日志。
+
 ## 鉴权模型
 
 - **面板 → 服务端**：所有 `/api/panel/*` 请求需带 `Authorization: Bearer <PANEL_API_KEY>`。

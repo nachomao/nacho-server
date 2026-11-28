@@ -5,32 +5,26 @@ import { prepareLinuxDownloadTool } from "./download-tools"
 import { config } from "../config"
 import { db } from "../db"
 import { getReleaseIndex, compareReleaseVersions, type ReleaseEntry } from "./release-index"
-import { readAgentRelease } from "./agent-updates"
+import { hasGitHubAgentRelease, localAgentReleaseVersion, publishAgentArtifact, readAgentRelease } from "./agent-release-store"
 
 let syncing: Promise<{ version: string; updated: boolean }> | null = null
 
-function localVersion(): string | null {
-  try {
-    const manifest = JSON.parse(fs.readFileSync(path.join(config.artifactsPath, "windows", "latest.json"), "utf8")) as { version: string }
-    return manifest.version
-  } catch { return null }
-}
-
-export function agentArtifactVersion(): string | null { return localVersion() }
+export function agentArtifactVersion(): string | null { return localAgentReleaseVersion() }
 
 async function install(entry: ReleaseEntry) {
   const directory = path.join(config.artifactsPath, "windows")
   fs.mkdirSync(directory, { recursive: true })
-  const target = path.join(directory, entry.fileName)
-  await downloadFile(entry.url, target, { sizeBytes: entry.sizeBytes, sha256: entry.sha256,
-    timeoutMs: 15 * 60_000, onLog: console.info, prepareAria2: prepareLinuxDownloadTool })
-  const manifest = {
-    version: entry.version, fileName: entry.fileName, sha256: entry.sha256,
-    sizeBytes: entry.sizeBytes, publishedAt: entry.publishedAt, rid: "win-x64",
-  }
-  const manifestPath = path.join(directory, "latest.json")
-  fs.writeFileSync(`${manifestPath}.tmp`, `${JSON.stringify(manifest, null, 2)}\n`)
-  fs.renameSync(`${manifestPath}.tmp`, manifestPath)
+  const folder = fs.mkdtempSync(path.join(directory, ".legacy-"))
+  try {
+    const target = path.join(folder, entry.fileName)
+    await downloadFile(entry.url, target, { sizeBytes: entry.sizeBytes, sha256: entry.sha256,
+      timeoutMs: 15 * 60_000, onLog: console.info, prepareAria2: prepareLinuxDownloadTool })
+    // 下载时可能已经提交 v5 制品，旧链路不能覆盖它。
+    if (hasGitHubAgentRelease()) return false
+    publishAgentArtifact(target, { version: entry.version, fileName: entry.fileName, sha256: entry.sha256,
+      sizeBytes: entry.sizeBytes, publishedAt: entry.publishedAt, rid: "win-x64" })
+    return true
+  } finally { fs.rmSync(folder, { recursive: true, force: true }) }
 }
 
 /** 离线待执行的命令仍须能下载它们下发时指定的旧版本。 */
@@ -54,6 +48,11 @@ export function pruneUnusedAgentArtifacts() {
 }
 
 export function syncAgentRelease(force = false): Promise<{ version: string; updated: boolean }> {
+  if (hasGitHubAgentRelease()) return Promise.resolve().then(() => ({ version: readAgentRelease().version, updated: false }))
+  // 新版安装默认只通过明确的 v5 上传更新；旧面板的显式接口仍可使用旧索引。
+  if (!force && process.env.NACHO_LEGACY_AUTO_AGENT_UPDATES !== "1") {
+    return Promise.resolve({ version: localAgentReleaseVersion() || "", updated: false })
+  }
   if (syncing) return syncing
   syncing = (async () => {
     const { index, stale } = await getReleaseIndex(force)
@@ -71,7 +70,7 @@ export function syncAgentRelease(force = false): Promise<{ version: string; upda
       const server = JSON.parse(fs.readFileSync(path.join(config.rootDir, "package.json"), "utf8")) as { version: string }
       if (compareReleaseVersions(server.version, entry.minServerVersion) < 0) throw new Error("需要先升级服务端才能提供此 Agent 版本")
     }
-    await install(entry)
+    if (!await install(entry)) return { version: readAgentRelease().version, updated: false }
     pruneUnusedAgentArtifacts()
     return { version: entry.version, updated: true }
   })().finally(() => { syncing = null })

@@ -19,6 +19,8 @@ SERVICE_NAME="${NAPL_SERVICE_NAME:-${APP_NAME}.service}"
 ENTRYPOINT="${NAPL_ENTRYPOINT:-/usr/local/bin/napl}"
 UPDATE_ORIGIN="${NACHO_UPDATE_ORIGIN:-https://updates.example.invalid}"
 UPDATE_CHANNEL="${NAPL_LEGACY_CHANNEL:-}"
+GITHUB_UPDATE_CHANNEL="${NAPL_GITHUB_CHANNEL:-stable}"
+GITHUB_UPDATE_PROFILE="${NAPL_GITHUB_PROFILE:-official}"
 case "$UPDATE_CHANNEL" in ""|stable|beta|alpha) ;; *) echo "无效旧更新频道" >&2; exit 2;; esac
 if [ -n "$UPDATE_CHANNEL" ]; then
   RELEASE_INDEX_URL="${NAPL_RELEASE_INDEX_URL:-${UPDATE_ORIGIN}/updates/${UPDATE_CHANNEL}/index.json}"
@@ -666,7 +668,18 @@ for (const item of m.files || []) {
 NODE
 }
 
+legacy_update_selected() {
+  [[ -n "${NAPL_RELEASE_INDEX_URL:-}" || -n "$UPDATE_CHANNEL" || "${NAPL_UPDATE_SOURCE:-}" = legacy ]]
+}
+
 update_check() {
+  if ! legacy_update_selected; then
+    local checker="$INSTALL_DIR/deploy/check-release.mjs"
+    [[ -r "$checker" ]] || die "$EXIT_INTEGRITY" "缺少 GitHub 更新检查器，请先安装迁移版本。"
+    [[ "$GITHUB_UPDATE_CHANNEL" =~ ^(stable|beta|alpha)$ && "$GITHUB_UPDATE_PROFILE" =~ ^(official|custom)$ ]] || die "$EXIT_VALIDATION" "GitHub 更新频道或来源无效。"
+    node "$checker" "$GITHUB_UPDATE_CHANNEL" "$GITHUB_UPDATE_PROFILE" || die "$EXIT_INTEGRITY" "GitHub 签名更新检查失败。"
+    return 0
+  fi
   local temp metadata info
   temp="$(mktemp -d)"
   trap 'rm -rf "${temp:-}"' RETURN
@@ -702,6 +715,7 @@ install_release() {
   temp="$(mktemp -d)"
   trap 'rm -rf "${temp:-}"' RETURN
   if [ -z "$package" ] && [ "${NAPL_VERIFIED_SOURCE:-}" != 1 ]; then
+    legacy_update_selected || die "$EXIT_VALIDATION" "GitHub 源码升级请通过面板提交已验签源码。"
     local probe="$temp/latest.json"
     download_signed_index "$probe" || die "$EXIT_INTEGRITY" "签名发布索引无效。"
     if node -e 'process.exit(require(process.argv[1]).schemaVersion===3?0:1)' "$probe"; then
@@ -789,6 +803,11 @@ NODE
       install -m 755 -o root -g root "$INSTALL_DIR/deploy/execute-update.mjs" "$broker_next/execute-update.mjs" &&
       install -m 755 -o root -g root "$INSTALL_DIR/deploy/napl" "$broker_next/napl" &&
       install -m 644 -o root -g root "$INSTALL_DIR/deploy/napl-release-public.pem" "$broker_next/release-public.pem" &&
+      printf '%s\n' "$INSTALL_DIR" > "$broker_next/install-dir" &&
+      { ! grep -q "NACHO_RELEASE_PROTOCOL = 5" "$broker_next/execute-update.mjs" ||
+        { install -m 644 -o root -g root "$temp/release/.nacho-updater/release-manifest.cjs" "$broker_next/release-manifest.cjs" &&
+          install -m 644 -o root -g root "$temp/release/.nacho-updater/release-proof.cjs" "$broker_next/release-proof.cjs" &&
+          install -m 644 -o root -g root "$INSTALL_DIR/deploy/check-release.mjs" "$broker_next/check-release.mjs"; }; } &&
       mv /usr/local/lib/nacho-updater "$broker_old" &&
       mv "$broker_next" /usr/local/lib/nacho-updater
     }; then
@@ -1428,8 +1447,8 @@ update_screen() {
   local info package
   while :; do
     menu_select "升级" \
-      "check|检查可用版本|读取签名更新索引" \
-      "online|安装在线版本|仅旧版预构建包；源码升级请从面板上传" \
+      "check|检查可用版本|读取 GitHub 签名清单" \
+      "online|安装在线版本|仅显式旧源；GitHub 源码升级从面板上传" \
       "local|从本地升级包安装|输入 .tar.gz 路径" \
       "back|返回|" || return 0
     case "$MENU_RESULT" in

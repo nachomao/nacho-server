@@ -297,22 +297,30 @@ EOF
   chown "root:${APP_USER}" "${INSTALL_DIR}/.env"
   chmod 640 "${INSTALL_DIR}/.env"
 
-  local entry="/usr/local/bin/napl"
+  local entry="/usr/local/bin/napl" entry_target="${INSTALL_DIR}/deploy/napl" current_entry
   if [ -e "${entry}" ] || [ -L "${entry}" ]; then
-    if [ "$(readlink -f "${entry}" 2>/dev/null || true)" != "${INSTALL_DIR}/deploy/napl" ]; then
+    current_entry="$(readlink -f "${entry}" 2>/dev/null || true)"
+    if [ "${current_entry}" != "${entry_target}" ] &&
+       { [ "${APP_NAME}" != control-server ] || [ "${DATA_DIR}" != /var/lib/control-server ] ||
+         [ "${current_entry}" != /usr/local/lib/nacho-updater/napl ]; }; then
       err "${entry} 已由其他安装占用，停止以避免覆盖。"
       exit 1
     fi
   fi
-  ln -sfn "${INSTALL_DIR}/deploy/napl" "${entry}"
 
   # 升级代理始终从 root 拥有的副本运行；Node 服务仅能写入固定请求文件。
   if [ "${APP_NAME}" = "control-server" ] && [ "${DATA_DIR}" = "/var/lib/control-server" ]; then
     local broker="/usr/local/lib/nacho-updater"
     install -d -m 755 -o root -g root "${broker}"
+    install -d -m 700 -o root -g root /var/lib/nacho-updater
     install -m 755 -o root -g root "${INSTALL_DIR}/deploy/execute-update.mjs" "${broker}/execute-update.mjs"
     install -m 755 -o root -g root "${INSTALL_DIR}/deploy/napl" "${broker}/napl"
+    install -m 644 -o root -g root "${INSTALL_DIR}/deploy/check-release.mjs" "${broker}/check-release.mjs"
+    install -m 644 -o root -g root "${INSTALL_DIR}/src/services/release-proof.cjs" "${broker}/release-proof.cjs"
+    install -m 644 -o root -g root "${INSTALL_DIR}/src/services/release-manifest.cjs" "${broker}/release-manifest.cjs"
     install -m 644 -o root -g root "${INSTALL_DIR}/deploy/napl-release-public.pem" "${broker}/release-public.pem"
+    printf '%s\n' "${INSTALL_DIR}" >"${broker}/install-dir"
+    entry_target="${broker}/napl"
     install -d -m 700 -o "${APP_USER}" -g "${APP_USER}" "${DATA_DIR}/update-requests"
     install -d -m 755 -o root -g root "${DATA_DIR}/update-status"
     if [ -f "${DATA_DIR}/update-status/status.json" ]; then
@@ -343,6 +351,7 @@ Unit=control-server-updater.service
 WantedBy=multi-user.target
 EOF
   fi
+  ln -sfn "${entry_target}" "${entry}"
 
   systemctl daemon-reload
   systemctl enable "${APP_NAME}.service"
