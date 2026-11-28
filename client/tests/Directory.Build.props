@@ -1,0 +1,22 @@
+<Project>
+  <!--
+    当仓库位于带有 Low Mandatory Level (S:(ML;OICI;NW;;;LW)) 继承标签的沙箱工作区（如 Codex Windows 沙箱）时，
+    输出在仓库内 bin/ 下的 testhost.exe 与测试辅助可执行文件会继承 Low 完整性级别。
+    非管理员（Medium）会话运行 dotnet test 时，Windows 会将 testhost.exe 降级为 Low IL，
+    导致 VSTest 的 DefaultEngineInvoker.SetParentProcessExitCallback -> Process.set_EnableRaisingEvents(true)
+    打开父进程 vstest.console 句柄时抛出 Win32Exception (5) 拒绝访问。
+    将测试工程的 BaseOutputPath 指向系统临时目录（保留 <ProjectName>\bin\ 结构以兼容辅助进程相对路径），
+    确保 testhost.exe 与测试辅助进程以当前会话的正常完整性级别运行，同时不修改工作区 ACL 或主工程输出。
+  -->
+  <Import Project="$([MSBuild]::GetPathOfFileAbove('Directory.Build.props', '$(MSBuildThisFileDirectory)../'))"
+          Condition="'' != $([MSBuild]::GetPathOfFileAbove('Directory.Build.props', '$(MSBuildThisFileDirectory)../'))" />
+
+  <PropertyGroup Condition="'$(OS)' == 'Windows_NT' and '$(BaseOutputPath)' == '' and '$(OutputPath)' == '' and '$(OutDir)' == '' and '$(UseArtifactsOutput)' != 'true'">
+    <_NachoTestWorkspaceHash>$([MSBuild]::StableStringHash('$(MSBuildThisFileDirectory)', 'Sha256').Substring(0, 12))</_NachoTestWorkspaceHash>
+    <BaseOutputPath>$([System.IO.Path]::Combine($([System.IO.Path]::GetTempPath()), 'nacho-agent-test-build', '$(_NachoTestWorkspaceHash)', '$(MSBuildProjectName)'))\bin\</BaseOutputPath>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(MSBuildProjectName)' == 'Nacho.Agent.Tests'">
+    <AssemblyMetadata Include="NachoRepositoryRoot" Value="$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..\..'))" />
+  </ItemGroup>
+</Project>
